@@ -96,8 +96,8 @@ start, CPU time and wakeups over 30 s.
 
 | Process | RSS `DESKTOP=1` | RSS `DESKTOP=wayland` | CPU / wakeups |
 | --- | --- | --- | --- |
-| `Xvfb` | 65 MB | - | 0 / 0 |
-| `blackbox` | 9 MB | - | 0 / 0 |
+| `Xvfb` | 67 MB | - | 0.1 ms / 1 |
+| `blackbox` | 9 MB | - | 0.2 ms / 2 |
 | `cage` | - | 17 MB | 0 / 0 |
 | `dbus-daemon` | 4 MB | 4 MB | 0 / 0 |
 | `pipewire` | 8 MB | 8 MB | 0 / 0 |
@@ -128,7 +128,7 @@ file `want` exists in `$CONTROL_DIR`.
 
 | Time from `want` to DevTools answering (CI) | no session | `DESKTOP=1` | `DESKTOP=wayland` |
 | --- | --- | --- | --- |
-| | 0.7 to 0.9 s | 1.0 to 1.6 s | 1.0 to 1.3 s |
+| | 0.7 to 1.0 s | 1.0 to 1.9 s | 1.0 to 1.5 s |
 
 How to use it in a pod (security context and the other volumes as in `deploy/k8s/chrome-smoke-pod.yaml`):
 
