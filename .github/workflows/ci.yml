@@ -116,7 +116,7 @@ jobs:
           sudo apparmor_parser -r deploy/node/apparmor/cluster-chrome
           jq 'del(.syscalls[].includes, .syscalls[].excludes)' deploy/node/seccomp/cluster-chrome.json > seccomp-pod.json
           docker image inspect -f 'image size: {{.Size}}' cluster-chrome:ci
-          docker run --rm --user 0 --entrypoint du cluster-chrome:ci -xsm / /usr/share/fonts/truetype/noto
+          docker run --rm --user 0 --entrypoint du cluster-chrome:ci -xsm /usr/share/fonts/truetype/noto /
 
       - name: Smoke test (pod security context)
         run: |

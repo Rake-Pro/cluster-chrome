@@ -14,6 +14,8 @@ profile=/home/chrome/chrome-on-demand
 # shellcheck source=rootfs/usr/local/lib/cluster-chrome/session.sh
 . /usr/local/lib/cluster-chrome/session.sh
 
+# Replaced in one step: healthcheck must never read a half-written file.
+set_state() { echo "$*" > "${state}.new" && mv -f "${state}.new" "${state}"; }
 say() { echo "chrome-on-demand: $*" >&2; }
 # A pipe nobody writes to: reading it with a timeout waits without a process.
 exec {never}<> <(:)
@@ -25,7 +27,7 @@ pause() { read -r -t "$1" -u "${never}" _ || true; }
 orphans() { pgrep -P "${PPID}" | grep -vx "$$"; }
 chrome_pid=
 stop_all() {
-  echo idle > "${state}"
+  set_state idle
   if [ -n "${chrome_pid}" ]; then stop_child "${chrome_pid}"; chrome_pid=; fi
   session_stop
   local pids
@@ -55,7 +57,7 @@ start_all() {
 extra=("$@")
 trap 'exit 143' TERM INT
 trap stop_all EXIT
-echo idle > "${state}"
+set_state idle
 say "waiting for ${want}"
 since=
 while :; do
@@ -63,10 +65,10 @@ while :; do
   # healthcheck allows a start-up period counted from here; a retry after a
   # failed start does not extend it.
   since="${since:-${EPOCHSECONDS}}"
-  echo "starting ${since}" > "${state}"
+  set_state "starting ${since}"
   begin="${EPOCHREALTIME/./}"
   if start_all; then
-    echo running > "${state}"
+    set_state running
     since=
     say "DevTools answers on 127.0.0.1:${DEVTOOLS_PORT} after $(( (${EPOCHREALTIME/./} - begin) / 1000 )) ms"
     while [ -e "${want}" ] && kill -0 "${chrome_pid}" 2>/dev/null; do pause 0.5; done
@@ -74,7 +76,7 @@ while :; do
   if [ -e "${want}" ]; then
     say "Chrome or its session did not start or ended by itself, trying again"
     stop_all
-    [ -n "${since}" ] && echo "starting ${since}" > "${state}"
+    [ -n "${since}" ] && set_state "starting ${since}"
     pause 5
   else
     stop_all

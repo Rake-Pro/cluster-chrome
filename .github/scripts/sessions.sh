@@ -159,14 +159,16 @@ group_footprint() {
   run desktop-1 -e DESKTOP=1 "${image}" sleep 3600
   run desktop-wayland -e DESKTOP=wayland "${image}" sleep 3600
   run on-demand "${image}" chrome-on-demand
+  healthy desktop-1; healthy desktop-wayland
   sleep 5
   # Idle containers do not disturb each other, so they are measured together.
-  local pids=() pid tables="desktop-1 desktop-wayland on-demand"
+  local pids=() pid failed="" tables="desktop-1 desktop-wayland on-demand"
   .github/scripts/footprint.sh desktop-1 Xvfb blackbox dbus-daemon pipewire wireplumber pipewire-pulse > footprint-desktop-1.txt & pids+=($!)
   .github/scripts/footprint.sh desktop-wayland cage seat-devices dbus-daemon pipewire wireplumber pipewire-pulse > footprint-desktop-wayland.txt & pids+=($!)
   .github/scripts/footprint.sh on-demand tini chrome-on-deman > footprint-on-demand.txt & pids+=($!)
-  for pid in "${pids[@]}"; do wait "${pid}" || fail "footprint of ${tables}"; done
+  for pid in "${pids[@]}"; do wait "${pid}" || failed=1; done
   for c in ${tables}; do cat "footprint-${c}.txt"; done
+  [ -z "${failed}" ] || fail "footprint not measured"
   # Nothing to draw, nothing to do: a 60 Hz repaint loop would be 1800 wakeups.
   awk '$1 == "cage" && $5 <= 30 { ok = 1 } END { exit !ok }' footprint-desktop-wayland.txt || fail "the compositor is not idle"
   awk '$1 == "seat-devices" && $5 == 0 { ok = 1 } END { exit !ok }' footprint-desktop-wayland.txt || fail "seat-devices is not idle"

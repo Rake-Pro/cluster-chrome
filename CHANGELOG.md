@@ -17,6 +17,10 @@ section for a version is written when the promotion PR is opened.
 - `fonts-noto-core`, the font family ordinary Linux desktops ship. The image
   grows by about 43 MB (19 MB compressed).
 
+### Fixed
+- `chrome-on-demand` replaces its state file in one step; `healthcheck` could
+  read it half-written and report a start as unhealthy.
+
 ### Changed
 - CI: the session, `chrome-on-demand` and footprint checks run at the same
   time, and each image has its own build cache.
