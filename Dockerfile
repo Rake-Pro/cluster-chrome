@@ -7,8 +7,8 @@
 #   Chrome renders on a real GPU when a DRM render node is handed to the pod.
 #
 # Nothing else by default: no VNC, no init system beyond tini, and the window
-# manager, sound server and session bus only start with DESKTOP=1. The
-# process you run (CMD) owns the display; see rootfs/usr/local/bin for the
+# manager, compositor, sound server and session bus only start with DESKTOP
+# set. The process you run (CMD) owns the display; see rootfs/usr/local/bin for the
 # entrypoint, the GPU-aware launcher and the smoke test. Runs as uid 1000,
 # never root. Chrome's own sandbox stays ON; the pod spec enables it (see
 # deploy/node and README "Chrome sandbox").
@@ -58,6 +58,12 @@ ENV DEBIAN_FRONTEND=noninteractive
 #                        the PulseAudio protocol Chrome speaks, 38 MB with
 #                        libraries; pulseaudio itself is one process but
 #                        depends on FFmpeg and GStreamer (152 MB)
+# Wayland session, started only with DESKTOP=wayland (bus and sound as above):
+#   cage                 wlroots compositor without bar, wallpaper or config,
+#                        9 MB with libraries; the smallest idle footprint of
+#                        the candidates (RSS: cage 11 MB, sway 19, labwc 23,
+#                        weston 30)
+#   wlr-randr            sets the headless output to SCREEN's size
 # gnupg is used once to dearmor the Google key and purged again.
 RUN apt-get update \
  && apt-get upgrade -y \
@@ -67,6 +73,7 @@ RUN apt-get update \
       libvulkan1 mesa-vulkan-drivers libva2 libva-drm2 mesa-va-drivers \
       fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
       dbus-daemon blackbox wmctrl pipewire wireplumber pipewire-pulse \
+      cage wlr-randr \
  && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub -o /tmp/google.asc \
  && echo "${GOOGLE_KEY_SHA256}  /tmp/google.asc" | sha256sum -c - \
  && gpg --show-keys --with-colons /tmp/google.asc | grep -q "^fpr:::::::::${GOOGLE_KEY_FPR}:" \
@@ -92,7 +99,7 @@ RUN groupadd -g "${PGID}" chrome \
 
 COPY --from=probe /out/chrome-probe /usr/local/bin/chrome-probe
 COPY rootfs/ /
-RUN chmod 0755 /usr/local/bin/entrypoint /usr/local/bin/chrome-gpu /usr/local/bin/chrome-smoke /usr/local/bin/healthcheck
+RUN chmod 0755 /usr/local/bin/entrypoint /usr/local/bin/chrome-gpu /usr/local/bin/chrome-on-demand /usr/local/bin/chrome-smoke /usr/local/bin/healthcheck
 
 ENV DISPLAY=:1 \
     SCREEN=1920x1080x24 \
