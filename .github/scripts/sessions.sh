@@ -123,9 +123,16 @@ on_demand() {
       docker exec "${c}" healthcheck || fail "idle is not healthy"
       [ -z "$(docker exec "${c}" find /tmp/.X11-unix /tmp/desktop-runtime ! -type d 2>/dev/null)" ] || fail "sockets left behind"
     done
+    docker exec "${c}" sh -c 'echo "starting 1" > /tmp/chrome-on-demand.state'
+    if docker exec "${c}" healthcheck; then fail "a start that never ends is healthy"; fi
+    docker exec "${c}" sh -c 'echo idle > /tmp/chrome-on-demand.state'
     # Chrome ending by itself restarts the whole set; SIGTERM stops it cleanly.
     touch control/want
     for _ in $(seq 1 60); do [ "$(logged "${c}" 'DevTools answers')" = 4 ] && break; sleep 0.5; done
+    if [ "${mode}" != none ]; then
+      docker exec "${c}" pkill -KILL -x pipewire; sleep 1
+      if docker exec "${c}" healthcheck; then fail "healthcheck missed the loss of pipewire"; fi
+    fi
     docker exec "${c}" pkill -KILL -o -x chrome
     for _ in $(seq 1 60); do [ "$(logged "${c}" 'DevTools answers')" = 5 ] && break; sleep 0.5; done
     docker logs "${c}" 2>&1 | grep 'chrome-on-demand:'
@@ -142,7 +149,9 @@ footprint() {
   run on-demand "${image}" chrome-on-demand
   sleep 5
   .github/scripts/footprint.sh desktop-1 Xvfb blackbox dbus-daemon pipewire wireplumber pipewire-pulse
-  .github/scripts/footprint.sh desktop-wayland cage dbus-daemon pipewire wireplumber pipewire-pulse
+  .github/scripts/footprint.sh desktop-wayland cage dbus-daemon pipewire wireplumber pipewire-pulse | tee footprint.txt
+  # Nothing to draw, nothing to do: a 60 Hz repaint loop would be 1800 wakeups.
+  awk '$1 == "cage" && $5 <= 30 { ok = 1 } END { exit !ok }' footprint.txt || fail "the compositor is not idle"
   .github/scripts/footprint.sh on-demand tini chrome-on-deman
   docker stats --no-stream --format '{{.Name}}: {{.MemUsage}}' desktop-1 desktop-wayland on-demand
   docker rm -fv desktop-1 desktop-wayland on-demand > /dev/null
