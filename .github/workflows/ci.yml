@@ -34,45 +34,15 @@ jobs:
           # the vendor dir must match go.mod exactly
           go mod vendor && git diff --exit-code --stat -- vendor go.mod go.sum
 
-  compositors:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Compare the idle footprint of headless compositors
-        run: |
-          set -euo pipefail
-          docker build -t compositors - <<'EOF'
-          FROM debian:trixie-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends cage labwc sway weston wlr-randr procps libgl1-mesa-dri mesa-utils-bin \
-            && useradd -m -u 1000 chrome && printf 'xwayland disable\n' > /etc/sway.conf
-          USER chrome
-          ENV XDG_RUNTIME_DIR=/tmp/run WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1
-          ENTRYPOINT ["bash", "-c", "mkdir -m 0700 /tmp/run; \"$@\"; sleep 600", "--"]
-          EOF
-          sudo modprobe vgem || sudo modprobe vkms || true
-          ls -l /dev/dri || true
-          run() { name=$1; shift; docker run -d --init --cap-drop=ALL --security-opt no-new-privileges --name "$name" "$@" > /dev/null; }
-          run c-sway compositors sway -c /etc/sway.conf
-          run c-cage compositors cage -- sleep infinity
-          run c-labwc compositors labwc
-          run c-weston compositors weston --backend=headless --renderer=pixman --shell=kiosk --width=1920 --height=1080
-          run c-weston-gl compositors weston --backend=headless --renderer=gl --shell=kiosk --width=1920 --height=1080
-          sleep 5
-          for c in sway cage labwc weston; do .github/scripts/footprint.sh c-$c $c || true; docker logs c-$c 2>&1 | tail -n 12; done
-          .github/scripts/footprint.sh c-weston-gl weston || true; docker logs c-weston-gl 2>&1 | grep -iE 'gl |egl|dmabuf|renderer' | head -20
-          docker exec -e WAYLAND_DISPLAY=wayland-0 c-cage wlr-randr || true
-          docker exec -e WAYLAND_DISPLAY=wayland-0 c-cage wlr-randr --output HEADLESS-1 --custom-mode 1920x1080 && docker exec -e WAYLAND_DISPLAY=wayland-0 c-cage wlr-randr || true
-          docker exec -e WAYLAND_DISPLAY=wayland-0 c-cage eglinfo -B -p wayland 2>&1 | head -30 || true
-
   image:
     runs-on: ubuntu-latest
     env:
       # Audio devices are only visible to a secure page; DevTools' own localhost
       # endpoint is one that needs no network.
-      BARE_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=false
-      DESKTOP_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=true -expect-audio-output=true
+      BARE_ARGS: -json=false -expect-renderer=none -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=false
+      DESKTOP_ARGS: -json=false -expect-renderer=none -url=http://127.0.0.1:9222/json/version -expect-panel=true -expect-audio-output=true
+      # No GPU on the runner: OpenGL works through the Wayland session, in software.
+      WAYLAND_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=true -expect-renderer=software
       POD_ARGS: >-
         --shm-size=512m --read-only --cap-drop=ALL --security-opt no-new-privileges
         --security-opt seccomp=seccomp-pod.json --security-opt apparmor=cluster-chrome
@@ -154,51 +124,25 @@ jobs:
           set -euo pipefail
           docker run --rm --shm-size=512m -e CHROME_NO_SANDBOX=1 -e DESKTOP=1 -e PROBE_ARGS="${DESKTOP_ARGS}" cluster-chrome:ci
 
-      - name: Session processes (off by default, healthy, restartable)
+      - name: Smoke test (Wayland session, pod security context)
         run: |
           set -euo pipefail
-          # The entrypoint is done once it has become the command (sleep infinity).
-          healthy() {
-            for _ in $(seq 1 30); do
-              if docker exec "$1" pgrep -a -x sleep | grep -q infinity && docker exec "$1" healthcheck; then return 0; fi
-              sleep 1
-            done
-            docker logs "$1"
-            return 1
-          }
-          docker run -d --name bare ${POD_ARGS} ${POD_TMPFS} cluster-chrome:ci sleep infinity
-          healthy bare
-          docker exec bare ps -eo comm= | grep -vx ps | sort | tee /dev/stderr | diff - <(printf '%s\n' Xvfb sleep tini)
-          docker rm -f bare > /dev/null
+          docker run --rm ${POD_ARGS} ${POD_TMPFS} -e DESKTOP=wayland -e PROBE_ARGS="${WAYLAND_ARGS}" cluster-chrome:ci | tee probe.txt
+          grep -q '^webgl.unmaskedRenderer: .*OpenGL' probe.txt
 
-          # /tmp is a volume here: like a pod's emptyDir it survives a restart.
-          docker run -d --name desktop ${POD_ARGS} -v /tmp --tmpfs /home/chrome:exec,mode=0777 -e DESKTOP=1 cluster-chrome:ci \
-            bash -c 'chrome-gpu --user-data-dir=/home/chrome/profile --no-first-run about:blank > /tmp/chrome.log 2>&1 & exec sleep infinity'
-          healthy desktop
-          docker exec desktop ps -eo pid,ppid,user,comm,args --cols 150
-          echo "--- listening TCP sockets (none expected)"
-          docker exec desktop awk '$4 == "0A" { print; n++ } END { exit n > 0 }' /proc/net/tcp /proc/net/tcp6
-          echo "--- session bus answers"
-          docker exec desktop dbus-send --bus=unix:path=/tmp/desktop-runtime/bus --print-reply \
-            --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-          echo "--- Chrome's window is managed"
-          for _ in $(seq 1 20); do docker exec desktop wmctrl -l -G | grep . && break; sleep 1; done
-          docker exec desktop wmctrl -l -G | grep -i chrome
-          docker exec desktop wmctrl -d
-          docker exec -e XDG_RUNTIME_DIR=/tmp/desktop-runtime desktop wpctl status
-          docker exec desktop sh -c 'tail -n 20 /tmp/*.log'
-          for name in dbus-daemon pipewire wireplumber pipewire-pulse blackbox; do
-            docker exec desktop pkill -KILL -x "${name}"
-            sleep 1
-            if out=$(docker exec desktop healthcheck 2>&1); then echo "healthcheck missed the loss of ${name}"; exit 1; fi
-            echo "${out}"
-            [ "${out}" = "${name} is not running" ]
-            docker restart -t 2 desktop > /dev/null
-            healthy desktop
-          done
-          docker rm -fv desktop > /dev/null
-          echo "--- AppArmor denials (informational)"
-          sudo dmesg | grep 'apparmor="DENIED"' | grep 'profile="cluster-chrome"' | grep -oE 'operation=.*' | sort | uniq -c | head -20 || true
+      - name: Smoke test (Wayland session, no-sandbox fallback path)
+        run: |
+          set -euo pipefail
+          docker run --rm --shm-size=512m -e CHROME_NO_SANDBOX=1 -e DESKTOP=wayland -e PROBE_ARGS="${WAYLAND_ARGS}" cluster-chrome:ci
+
+      - name: Session processes, always-on (off by default, healthy, restartable)
+        run: .github/scripts/sessions.sh always-on
+
+      - name: Session processes, chrome-on-demand (start/stop cycles)
+        run: .github/scripts/sessions.sh on-demand
+
+      - name: Idle footprint
+        run: .github/scripts/sessions.sh footprint
 
       - name: Trivy (both images, CRITICAL gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
