@@ -33,7 +33,8 @@ func fakeChromeWith(t *testing.T, value string) *httptest.Server {
 	mux := http.NewServeMux()
 	var srv *httptest.Server
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"Browser":"Chrome/test","User-Agent":"UA"}`))
+		json.NewEncoder(w).Encode(map[string]string{"Browser": "Chrome/test", "User-Agent": "UA",
+			"webSocketDebuggerUrl": "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/1"})
 	})
 	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
 		ws := "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/1"
@@ -51,6 +52,9 @@ func fakeChromeWith(t *testing.T, value string) *httptest.Server {
 			result := map[string]any{}
 			if req.Method == "Runtime.evaluate" {
 				result = map[string]any{"result": map[string]any{"type": "object", "value": json.RawMessage(value)}}
+			}
+			if req.Method == "SystemInfo.getInfo" {
+				result = map[string]any{"gpu": map[string]any{"auxAttributes": map[string]any{"glRenderer": "ANGLE (Mesa, llvmpipe (LLVM 19.1.7, 256 bits), OpenGL 4.5)"}}}
 			}
 			websocket.JSON.Send(c, map[string]any{"id": req.ID, "result": result})
 			if req.Method == "Page.navigate" {
@@ -148,6 +152,49 @@ func TestPrintLinesDesktop(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestRendererClass(t *testing.T) {
+	for renderer, want := range map[string]string{
+		"": "none",
+		"ANGLE (AMD, AMD Radeon Graphics (radeonsi, renoir, ACO, DRM 3.64, 7.0.0), OpenGL 4.6)":        "gl-hardware",
+		"ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL ES 3.2 Mesa 25.0.7)":           "gl-hardware",
+		"ANGLE (AMD, Vulkan 1.4.305 (AMD Radeon Graphics (RADV RENOIR) (0x00001638)), radv)":           "vulkan",
+		"ANGLE (AMD, zink Vulkan 1.4(AMD Radeon Graphics (RADV RENOIR) (MESA_RADV)), OpenGL 4.6)":      "vulkan",
+		"ANGLE (Mesa, llvmpipe (LLVM 19.1.7, 256 bits), OpenGL 4.5)":                                   "software",
+		"ANGLE (Mesa, Vulkan 1.4.305 (llvmpipe (LLVM 19.1.7, 256 bits) (0x00000000)), llvmpipe)":       "software",
+		"ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)": "software",
+		"ANGLE (x)": "other",
+	} {
+		if got := rendererClass(renderer); got != want {
+			t.Errorf("rendererClass(%q) = %q, want %q", renderer, got, want)
+		}
+	}
+}
+
+func TestExpectRenderer(t *testing.T) {
+	hw := strings.Replace(canned, "ANGLE (Intel, Mesa)", "ANGLE (Intel, Mesa Intel(R) Graphics, OpenGL 4.6)", 1)
+	for _, tc := range []struct {
+		name, value string
+		args        []string
+		code        int
+	}{
+		{"hardware ok", hw, []string{"-expect-renderer=gl-hardware"}, 0},
+		{"hardware, software expected", hw, []string{"-expect-renderer=software"}, 2},
+		{"no context", cannedDesktop, []string{"-expect-renderer=none"}, 0},
+		{"no context, hardware expected", cannedDesktop, []string{"-expect-renderer=gl-hardware"}, 2},
+		{"bad value", hw, []string{"-expect-renderer=gpu"}, 1},
+		{"browser information ok", hw, []string{"-browser-gpu", "-expect-renderer=software"}, 0},
+		{"browser information mismatch", hw, []string{"-browser-gpu", "-expect-renderer=gl-hardware"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := fakeChromeWith(t, tc.value)
+			var out, errb bytes.Buffer
+			if code := run(append([]string{"-devtools", srv.URL}, tc.args...), &out, &errb); code != tc.code {
+				t.Fatalf("exit %d, want %d; stderr: %s", code, tc.code, errb.String())
+			}
+		})
 	}
 }
 

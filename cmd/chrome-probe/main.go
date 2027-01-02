@@ -95,6 +95,32 @@ func (r *report) renderer() string {
 	return ""
 }
 
+// rendererClass names what a WebGL renderer string stands for: "gl-hardware" (a
+// GPU through OpenGL or OpenGL ES), "vulkan" (a GPU through Vulkan, zink
+// included), "software", "none" (no WebGL context) or "other". Software comes
+// first: those renderers also name the API they are reached through.
+func rendererClass(renderer string) string {
+	has := func(names ...string) bool {
+		for _, n := range names {
+			if strings.Contains(strings.ToLower(renderer), n) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case renderer == "":
+		return "none"
+	case has("swiftshader", "llvmpipe", "softpipe", "lavapipe", "software rasterizer", "swrast"):
+		return "software"
+	case has("vulkan"):
+		return "vulkan"
+	case has("opengl"):
+		return "gl-hardware"
+	}
+	return "other"
+}
+
 // hasPanel is true when something reserves part of the screen's height.
 func (r *report) hasPanel() bool {
 	return r.Screen.AvailHeight < r.Screen.Height
@@ -122,6 +148,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	expectWD := fs.String("expect-webdriver", "", `assert navigator.webdriver: "true" or "false"`)
 	expectPanel := fs.String("expect-panel", "", `assert that a panel reserves screen height (availHeight < height): "true" or "false"`)
 	expectAudio := fs.String("expect-audio-output", "", `assert an audio output device and a running AudioContext ("true"), or no device ("false"); needs a secure page, see -url`)
+	expectRenderer := fs.String("expect-renderer", "", `assert the class of the WebGL renderer: "gl-hardware", "vulkan", "software" or "none"`)
+	browserGPU := fs.Bool("browser-gpu", false, "report only the GPU renderer, from the browser's own GPU information; touches no page")
 	failSW := fs.Bool("fail-on-swiftshader", false, "exit 2 if the WebGL renderer is SwiftShader or llvmpipe")
 	asJSON := fs.Bool("json", true, "print JSON (false: key: value lines)")
 	if err := fs.Parse(args); err != nil {
@@ -135,10 +163,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	switch *expectRenderer {
+	case "", "gl-hardware", "vulkan", "software", "none":
+	default:
+		fmt.Fprintln(stderr, `error: -expect-renderer must be "gl-hardware", "vulkan", "software" or "none"`)
+		return 1
+	}
+	checkRenderer := func(renderer string) int {
+		if c := rendererClass(renderer); *expectRenderer != "" && c != *expectRenderer {
+			fmt.Fprintf(stderr, "assertion failed: renderer class %s (%q), expected %s\n", c, renderer, *expectRenderer)
+			return 2
+		}
+		return 0
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	base := strings.TrimRight(*devtools, "/")
+
+	if *browserGPU {
+		renderer, err := browserRenderer(ctx, base, *wait)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s: %s\n", rendererClass(renderer), renderer)
+		return checkRenderer(renderer)
+	}
 
 	raw, err := probe(ctx, base, *pageURL, *wait, stderr)
 	if err != nil {
@@ -162,8 +213,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printLines(stdout, &rep)
 	}
 	fmt.Fprintf(stderr, "webdriver=%s renderer=%q\n", rep.webdriverStr(), rep.renderer())
+	fmt.Fprintf(stderr, "renderer class: %s\n", rendererClass(rep.renderer()))
 
-	code := 0
+	code := checkRenderer(rep.renderer())
 	if *expectWD != "" && rep.webdriverStr() != *expectWD {
 		fmt.Fprintf(stderr, "assertion failed: webdriver=%s, expected %s\n", rep.webdriverStr(), *expectWD)
 		code = 2
@@ -223,6 +275,7 @@ func printLines(w io.Writer, r *report) {
 	fmt.Fprintf(w, "screen.available: %dx%d\n", r.Screen.AvailWidth, r.Screen.AvailHeight)
 	fmt.Fprintf(w, "audio.outputs: %s\n", outputs)
 	fmt.Fprintf(w, "audio.context: %s\n", r.Audio.Context)
+	fmt.Fprintf(w, "webgl.class: %s\n", rendererClass(r.renderer()))
 }
 
 // probe returns the raw JSON object produced by probeJS.
@@ -283,6 +336,36 @@ func probe(ctx context.Context, base, pageURL string, wait time.Duration, stderr
 		return nil, errors.New("Runtime.evaluate returned no value")
 	}
 	return out.Result.Value, nil
+}
+
+// browserRenderer asks the browser target, not a page, for the GL renderer.
+func browserRenderer(ctx context.Context, base string, wait time.Duration) (string, error) {
+	var ver struct {
+		WS string `json:"webSocketDebuggerUrl"`
+	}
+	if err := waitVersion(ctx, base, wait, &ver); err != nil {
+		return "", err
+	}
+	c, err := dial(ctx, ver.WS)
+	if err != nil {
+		return "", err
+	}
+	defer c.conn.Close()
+	res, err := c.call("SystemInfo.getInfo", nil)
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		GPU struct {
+			Aux struct {
+				GLRenderer string `json:"glRenderer"`
+			} `json:"auxAttributes"`
+		} `json:"gpu"`
+	}
+	if err := json.Unmarshal(res, &info); err != nil {
+		return "", fmt.Errorf("parse SystemInfo.getInfo result: %w", err)
+	}
+	return info.GPU.Aux.GLRenderer, nil
 }
 
 func httpJSON(ctx context.Context, method, u string, out any) error {
