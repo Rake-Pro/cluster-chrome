@@ -12,12 +12,23 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+const cannedDesktop = `{"webdriver":false,"screen":{"width":1920,"height":1080,"colorDepth":24,"availWidth":1920,"availHeight":1056},
+"audio":{"outputs":1,"context":"running"}}`
+
+const cannedInsecure = `{"webdriver":false,"audio":{"outputs":null,"context":"running"}}`
+
 const canned = `{"webdriver":false,"userAgent":"UA","platform":"Linux x86_64","languages":["en-US"],
-"hardwareConcurrency":8,"deviceMemory":8,"screen":{"width":1920,"height":1080,"colorDepth":24},
+"hardwareConcurrency":8,"deviceMemory":8,"screen":{"width":1920,"height":1080,"colorDepth":24,"availWidth":1920,"availHeight":1080},
+"audio":{"outputs":0,"context":"suspended"},
 "webgl":{"vendor":"Google Inc.","renderer":"ANGLE (x)","unmaskedVendor":"Google Inc. (Intel)","unmaskedRenderer":"ANGLE (Intel, Mesa)"},
 "plugins":5,"timezone":"UTC"}`
 
 func fakeChrome(t *testing.T) *httptest.Server {
+	t.Helper()
+	return fakeChromeWith(t, canned)
+}
+
+func fakeChromeWith(t *testing.T, value string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	var srv *httptest.Server
@@ -39,7 +50,7 @@ func fakeChrome(t *testing.T) *httptest.Server {
 			}
 			result := map[string]any{}
 			if req.Method == "Runtime.evaluate" {
-				result = map[string]any{"result": map[string]any{"type": "object", "value": json.RawMessage(canned)}}
+				result = map[string]any{"result": map[string]any{"type": "object", "value": json.RawMessage(value)}}
 			}
 			websocket.JSON.Send(c, map[string]any{"id": req.ID, "result": result})
 			if req.Method == "Page.navigate" {
@@ -97,6 +108,46 @@ func TestExpectWebdriverMismatch(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"-devtools", srv.URL, "-expect-webdriver=true"}, &out, &errb); code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, errb.String())
+	}
+}
+
+func TestDesktopAssertions(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		args        []string
+		code        int
+	}{
+		{"desktop ok", cannedDesktop, []string{"-expect-panel=true", "-expect-audio-output=true"}, 0},
+		{"desktop, panel not expected", cannedDesktop, []string{"-expect-panel=false"}, 2},
+		{"desktop, audio not expected", cannedDesktop, []string{"-expect-audio-output=false"}, 2},
+		{"bare ok", canned, []string{"-expect-panel=false", "-expect-audio-output=false"}, 0},
+		{"bare, panel expected", canned, []string{"-expect-panel=true"}, 2},
+		{"bare, audio expected", canned, []string{"-expect-audio-output=true"}, 2},
+		{"device but context not running", strings.Replace(cannedDesktop, "running", "suspended", 1),
+			[]string{"-expect-audio-output=true"}, 2},
+		{"insecure page", cannedInsecure, []string{"-expect-audio-output=false"}, 2},
+		{"bad value", canned, []string{"-expect-panel=maybe"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := fakeChromeWith(t, tc.value)
+			var out, errb bytes.Buffer
+			if code := run(append([]string{"-devtools", srv.URL}, tc.args...), &out, &errb); code != tc.code {
+				t.Fatalf("exit %d, want %d; stderr: %s", code, tc.code, errb.String())
+			}
+		})
+	}
+}
+
+func TestPrintLinesDesktop(t *testing.T) {
+	srv := fakeChromeWith(t, cannedDesktop)
+	var out, errb bytes.Buffer
+	if code := run([]string{"-devtools", srv.URL, "-json=false"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errb.String())
+	}
+	for _, want := range []string{"screen: 1920x1080 depth 24\n", "screen.available: 1920x1056\n", "audio.outputs: 1\n", "audio.context: running\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
 	}
 }
 

@@ -6,7 +6,8 @@
 #   apt repo, signing key pinned by checksum AND fingerprint) + Mesa Vulkan so
 #   Chrome renders on a real GPU when a DRM render node is handed to the pod.
 #
-# Nothing else: no window manager, no VNC, no init system beyond tini. The
+# Nothing else by default: no VNC, no init system beyond tini, and the window
+# manager, sound server and session bus only start with DESKTOP=1. The
 # process you run (CMD) owns the display; see rootfs/usr/local/bin for the
 # entrypoint, the GPU-aware launcher and the smoke test. Runs as uid 1000,
 # never root. Chrome's own sandbox stays ON; the pod spec enables it (see
@@ -47,6 +48,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   libgl1-mesa-dri      GLX fallback for Xvfb (llvmpipe) when no GPU is present
 #   fonts-*              enough glyph coverage for real sites
 #   procps, curl         healthcheck (pgrep) and the smoke test (curl)
+# Desktop session, started only with DESKTOP=1:
+#   dbus-daemon          session bus (already a dependency of Chrome's)
+#   blackbox             window manager and panel in one process, 1 MB with its
+#                        libraries; openbox + tint2, icewm and jwm pull in
+#                        Python, Perl or Ghostscript (60-105 MB)
+#   wmctrl               lets the entrypoint wait for the panel's work area
+#   pipewire, wireplumber, pipewire-pulse   sound server, stream routing and
+#                        the PulseAudio protocol Chrome speaks, 38 MB with
+#                        libraries; pulseaudio itself is one process but
+#                        depends on FFmpeg and GStreamer (152 MB)
 # gnupg is used once to dearmor the Google key and purged again.
 RUN apt-get update \
  && apt-get upgrade -y \
@@ -55,6 +66,7 @@ RUN apt-get update \
       xvfb libgl1-mesa-dri \
       libvulkan1 mesa-vulkan-drivers libva2 libva-drm2 mesa-va-drivers \
       fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
+      dbus-daemon blackbox wmctrl pipewire wireplumber pipewire-pulse \
  && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub -o /tmp/google.asc \
  && echo "${GOOGLE_KEY_SHA256}  /tmp/google.asc" | sha256sum -c - \
  && gpg --show-keys --with-colons /tmp/google.asc | grep -q "^fpr:::::::::${GOOGLE_KEY_FPR}:" \
