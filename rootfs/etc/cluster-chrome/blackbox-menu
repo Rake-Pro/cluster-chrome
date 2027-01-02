@@ -1,0 +1,5 @@
+# Replaces the built-in root menu, which offers a terminal the image does not
+# have and an Exit entry that would end the session.
+[begin] (Desktop)
+  [reconfig] (Reload configuration)
+[end]
