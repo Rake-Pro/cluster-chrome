@@ -141,6 +141,21 @@ jobs:
       - name: Session processes, chrome-on-demand (start/stop cycles)
         run: .github/scripts/sessions.sh on-demand
 
+      - name: Explore a render node without a GPU (vgem)
+        continue-on-error: true
+        run: |
+          sudo modprobe vgem; sudo chmod 666 /dev/dri/renderD128; ls -l /dev/dri
+          for sw in 0 1; do
+            docker run -d --name vgem ${POD_ARGS} ${POD_TMPFS} --device /dev/dri/renderD128 -e WLR_RENDERER_ALLOW_SOFTWARE=$sw \
+              -e DESKTOP=wayland cluster-chrome:ci bash -c 'chrome-gpu --remote-debugging-port=9222 --user-data-dir=/home/chrome/p --no-first-run about:blank & exec sleep 3600'
+            sleep 20
+            docker logs vgem 2>&1 | tail -n 15
+            docker exec vgem sh -c 'tail -n 20 /tmp/cage*.log'
+            docker exec vgem chrome-probe -browser-gpu
+            docker rm -f vgem
+          done
+          sudo modprobe -r vgem
+
       - name: Idle footprint
         run: .github/scripts/sessions.sh footprint
 

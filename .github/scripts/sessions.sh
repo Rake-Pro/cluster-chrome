@@ -9,6 +9,8 @@ image=cluster-chrome:ci
 home="--tmpfs /home/chrome:exec,mode=0777"
 # /tmp is a volume: like a pod's emptyDir it survives a container restart.
 run() { docker run -d --name "$1" ${POD_ARGS} -v /tmp ${home} "${@:2}" > /dev/null; }
+# Counted, not grep -q: that closes the pipe early, which pipefail reports.
+logged() { docker logs "$1" 2>&1 | grep -c "$2" || true; } # container, pattern
 processes() { docker exec "$1" ps -eo comm= | grep -vx ps | sort | tr '\n' ' '; }
 fail() { echo "FAILED: $*" >&2; docker ps -a; docker logs "${c:-}" 2>&1 | tail -n 60; exit 1; }
 expect_processes() { # container, expected names
@@ -81,7 +83,7 @@ always_on() {
   docker exec wayland-chrome chrome-probe -browser-gpu -expect-renderer=software || fail "renderer"
   docker exec wayland-chrome grep -c ' 03 .*wayland-0$' /proc/net/unix || fail "no Wayland client connected"
   if docker exec wayland-chrome pgrep -a 'Xvfb|Xwayland'; then fail "an X server is running"; fi
-  docker logs wayland-chrome 2>&1 | grep WARNING && fail "warning without a render node"
+  [ "$(logged wayland-chrome WARNING)" = 0 ] || fail "warning without a render node"
   docker rm -fv wayland-chrome > /dev/null
 
   # A render node that cannot be used: the session still comes up, loudly.
@@ -89,8 +91,8 @@ always_on() {
   healthy broken-node
   sleep 20
   docker logs broken-node 2>&1 | grep WARNING
-  docker logs broken-node 2>&1 | grep -q 'session: WARNING' || fail "compositor fallback not reported"
-  docker logs broken-node 2>&1 | grep -q 'chrome-gpu: WARNING' || fail "Chrome fallback not reported"
+  [ "$(logged broken-node 'session: WARNING')" = 1 ] || fail "compositor fallback not reported"
+  [ "$(logged broken-node 'chrome-gpu: WARNING')" = 1 ] || fail "Chrome fallback not reported"
   docker exec broken-node cat /tmp/cage-gpu.log
   docker rm -fv broken-node > /dev/null
 }
@@ -123,11 +125,11 @@ on_demand() {
     done
     # Chrome ending by itself restarts the whole set; SIGTERM stops it cleanly.
     touch control/want
-    until docker logs "${c}" 2>&1 | grep -c 'DevTools answers' | grep -qx 4; do sleep 0.5; done
+    for _ in $(seq 1 60); do [ "$(logged "${c}" 'DevTools answers')" = 4 ] && break; sleep 0.5; done
     docker exec "${c}" pkill -KILL -o -x chrome
-    for _ in $(seq 1 60); do docker logs "${c}" 2>&1 | grep -c 'DevTools answers' | grep -qx 5 && break; sleep 0.5; done
+    for _ in $(seq 1 60); do [ "$(logged "${c}" 'DevTools answers')" = 5 ] && break; sleep 0.5; done
     docker logs "${c}" 2>&1 | grep 'chrome-on-demand:'
-    docker logs "${c}" 2>&1 | grep -c 'DevTools answers' | grep -qx 5 || fail "Chrome was not started again"
+    [ "$(logged "${c}" 'DevTools answers')" = 5 ] || fail "Chrome was not started again"
     begin=$(date +%s%N); docker stop -t 30 "${c}" > /dev/null
     echo "${c}: stopped while running in $(( ($(date +%s%N) - begin) / 1000000 )) ms"
     docker rm -fv "${c}" > /dev/null
