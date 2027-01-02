@@ -6,6 +6,25 @@ section for a version is written when the promotion PR is opened.
 ## Unreleased
 
 ### Added
+- `DESKTOP=wayland`: second opt-in session, a headless Wayland compositor
+  (`cage`) that renders on the DRM render node, with the same session bus and
+  sound server. Chrome runs as a native Wayland client and renders through
+  OpenGL ES. A software fallback with a render node present is logged.
+- `chrome-on-demand`: container command that runs the display, the session and
+  Chrome only while a file exists in `CONTROL_DIR`.
+- `chrome-probe`: `webgl.class`, `-expect-renderer`, `-browser-gpu`.
+- CI: three start/stop cycles in every mode, idle footprint of every session
+  process.
+
+### Changed
+- `entrypoint` and `chrome-on-demand` share `session.sh`; the default mode and
+  `DESKTOP=1` start the same processes as before.
+- `healthcheck` also notices an Xvfb that died but was not reaped, and names it.
+- The image grows by about 9 MB (3 MB compressed).
+
+## v1.1.0 - 2027-01-02
+
+### Added
 - `DESKTOP=1`: opt-in desktop session for pages and applications that expect an
   ordinary desktop (audio output, a panel): session bus (`dbus-daemon`), sound
   server with a null output (`pipewire`, `wireplumber`, `pipewire-pulse`),
