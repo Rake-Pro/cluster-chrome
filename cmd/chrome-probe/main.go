@@ -33,6 +33,7 @@ const probeJS = `(async () => {
   } catch (e) {
     audio.context = 'error: ' + e.message;
   }
+  const first = (feature, values) => values.find(v => matchMedia('(' + feature + ': ' + v + ')').matches) || 'none';
   const gl = document.createElement('canvas').getContext('webgl');
   const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
   return {
@@ -45,6 +46,8 @@ const probeJS = `(async () => {
     screen: {width: screen.width, height: screen.height, colorDepth: screen.colorDepth,
       availWidth: screen.availWidth, availHeight: screen.availHeight},
     audio,
+    input: {pointer: first('pointer', ['fine', 'coarse']), anyPointer: first('any-pointer', ['fine', 'coarse']),
+      hover: first('hover', ['hover'])},
     webgl: {
       vendor: gl ? gl.getParameter(gl.VENDOR) : null,
       renderer: gl ? gl.getParameter(gl.RENDERER) : null,
@@ -74,6 +77,11 @@ type report struct {
 		Outputs *int   `json:"outputs"`
 		Context string `json:"context"`
 	} `json:"audio"`
+	Input struct {
+		Pointer    string `json:"pointer"`
+		AnyPointer string `json:"anyPointer"`
+		Hover      string `json:"hover"`
+	} `json:"input"`
 	WebGL struct {
 		Vendor           *string `json:"vendor"`
 		Renderer         *string `json:"renderer"`
@@ -149,6 +157,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	expectPanel := fs.String("expect-panel", "", `assert that a panel reserves screen height (availHeight < height): "true" or "false"`)
 	expectAudio := fs.String("expect-audio-output", "", `assert an audio output device and a running AudioContext ("true"), or no device ("false"); needs a secure page, see -url`)
 	expectRenderer := fs.String("expect-renderer", "", `assert the class of the WebGL renderer: "gl-hardware", "vulkan", "software" or "none"`)
+	expectPointer := fs.String("expect-pointer", "", `assert the page's primary pointing device: "fine" (a mouse: also hover and any-pointer), "coarse" or "none"`)
 	browserGPU := fs.Bool("browser-gpu", false, "report only the GPU renderer, from the browser's own GPU information; touches no page")
 	failSW := fs.Bool("fail-on-swiftshader", false, "exit 2 if the WebGL renderer is SwiftShader or llvmpipe")
 	asJSON := fs.Bool("json", true, "print JSON (false: key: value lines)")
@@ -167,6 +176,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "", "gl-hardware", "vulkan", "software", "none":
 	default:
 		fmt.Fprintln(stderr, `error: -expect-renderer must be "gl-hardware", "vulkan", "software" or "none"`)
+		return 1
+	}
+	switch *expectPointer {
+	case "", "fine", "coarse", "none":
+	default:
+		fmt.Fprintln(stderr, `error: -expect-pointer must be "fine", "coarse" or "none"`)
 		return 1
 	}
 	checkRenderer := func(renderer string) int {
@@ -225,6 +240,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			rep.Screen.Height, rep.Screen.AvailHeight, *expectPanel)
 		code = 2
 	}
+	if in := rep.Input; *expectPointer != "" && (in.Pointer != *expectPointer ||
+		*expectPointer == "fine" && (in.AnyPointer != "fine" || in.Hover != "hover")) {
+		fmt.Fprintf(stderr, "assertion failed: pointer %q, any-pointer %q, hover %q, expected pointer=%s\n",
+			in.Pointer, in.AnyPointer, in.Hover, *expectPointer)
+		code = 2
+	}
 	if *expectAudio != "" {
 		switch {
 		case rep.Audio.Outputs == nil:
@@ -275,6 +296,9 @@ func printLines(w io.Writer, r *report) {
 	fmt.Fprintf(w, "screen.available: %dx%d\n", r.Screen.AvailWidth, r.Screen.AvailHeight)
 	fmt.Fprintf(w, "audio.outputs: %s\n", outputs)
 	fmt.Fprintf(w, "audio.context: %s\n", r.Audio.Context)
+	fmt.Fprintf(w, "input.pointer: %s\n", r.Input.Pointer)
+	fmt.Fprintf(w, "input.anyPointer: %s\n", r.Input.AnyPointer)
+	fmt.Fprintf(w, "input.hover: %s\n", r.Input.Hover)
 	fmt.Fprintf(w, "webgl.class: %s\n", rendererClass(r.renderer()))
 }
 
