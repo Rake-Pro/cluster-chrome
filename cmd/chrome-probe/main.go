@@ -16,7 +16,23 @@ import (
 	"time"
 )
 
-const probeJS = `(() => {
+// probeJS reports null for audio.outputs when the page is not a secure context
+// (navigator.mediaDevices is undefined there, about:blank included). The
+// AudioContext check is bounded: without a working output resume() may hang.
+const probeJS = `(async () => {
+  const audio = {outputs: null, context: 'unsupported'};
+  if (navigator.mediaDevices) {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    audio.outputs = devices.filter(d => d.kind === 'audiooutput').length;
+  }
+  try {
+    const ctx = new AudioContext();
+    await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 3000))]);
+    audio.context = ctx.state;
+    ctx.close();
+  } catch (e) {
+    audio.context = 'error: ' + e.message;
+  }
   const gl = document.createElement('canvas').getContext('webgl');
   const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
   return {
@@ -26,7 +42,9 @@ const probeJS = `(() => {
     languages: navigator.languages,
     hardwareConcurrency: navigator.hardwareConcurrency,
     deviceMemory: navigator.deviceMemory,
-    screen: {width: screen.width, height: screen.height, colorDepth: screen.colorDepth},
+    screen: {width: screen.width, height: screen.height, colorDepth: screen.colorDepth,
+      availWidth: screen.availWidth, availHeight: screen.availHeight},
+    audio,
     webgl: {
       vendor: gl ? gl.getParameter(gl.VENDOR) : null,
       renderer: gl ? gl.getParameter(gl.RENDERER) : null,
@@ -46,10 +64,16 @@ type report struct {
 	HardwareConcurrency int      `json:"hardwareConcurrency"`
 	DeviceMemory        *float64 `json:"deviceMemory"`
 	Screen              struct {
-		Width      int `json:"width"`
-		Height     int `json:"height"`
-		ColorDepth int `json:"colorDepth"`
+		Width       int `json:"width"`
+		Height      int `json:"height"`
+		ColorDepth  int `json:"colorDepth"`
+		AvailWidth  int `json:"availWidth"`
+		AvailHeight int `json:"availHeight"`
 	} `json:"screen"`
+	Audio struct {
+		Outputs *int   `json:"outputs"`
+		Context string `json:"context"`
+	} `json:"audio"`
 	WebGL struct {
 		Vendor           *string `json:"vendor"`
 		Renderer         *string `json:"renderer"`
@@ -69,6 +93,11 @@ func (r *report) renderer() string {
 		return *r.WebGL.Renderer
 	}
 	return ""
+}
+
+// hasPanel is true when something reserves part of the screen's height.
+func (r *report) hasPanel() bool {
+	return r.Screen.AvailHeight < r.Screen.Height
 }
 
 func (r *report) webdriverStr() string {
@@ -91,14 +120,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 30*time.Second, "timeout for the whole run")
 	wait := fs.Duration("wait", 0, "retry the initial connection for this long")
 	expectWD := fs.String("expect-webdriver", "", `assert navigator.webdriver: "true" or "false"`)
+	expectPanel := fs.String("expect-panel", "", `assert that a panel reserves screen height (availHeight < height): "true" or "false"`)
+	expectAudio := fs.String("expect-audio-output", "", `assert an audio output device and a running AudioContext ("true"), or no device ("false"); needs a secure page, see -url`)
 	failSW := fs.Bool("fail-on-swiftshader", false, "exit 2 if the WebGL renderer is SwiftShader or llvmpipe")
 	asJSON := fs.Bool("json", true, "print JSON (false: key: value lines)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	if *expectWD != "" && *expectWD != "true" && *expectWD != "false" {
-		fmt.Fprintln(stderr, `error: -expect-webdriver must be "true" or "false"`)
-		return 1
+	for _, f := range []struct{ name, value string }{
+		{"expect-webdriver", *expectWD}, {"expect-panel", *expectPanel}, {"expect-audio-output", *expectAudio},
+	} {
+		if f.value != "" && f.value != "true" && f.value != "false" {
+			fmt.Fprintf(stderr, "error: -%s must be \"true\" or \"false\"\n", f.name)
+			return 1
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -133,6 +168,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "assertion failed: webdriver=%s, expected %s\n", rep.webdriverStr(), *expectWD)
 		code = 2
 	}
+	if *expectPanel != "" && fmt.Sprint(rep.hasPanel()) != *expectPanel {
+		fmt.Fprintf(stderr, "assertion failed: screen height %d, available %d, expected panel=%s\n",
+			rep.Screen.Height, rep.Screen.AvailHeight, *expectPanel)
+		code = 2
+	}
+	if *expectAudio != "" {
+		switch {
+		case rep.Audio.Outputs == nil:
+			fmt.Fprintln(stderr, "assertion failed: audio outputs unknown, the page is not a secure context (use -url with an https or localhost page)")
+			code = 2
+		case *expectAudio == "true" && (*rep.Audio.Outputs == 0 || rep.Audio.Context != "running"),
+			*expectAudio == "false" && *rep.Audio.Outputs != 0:
+			fmt.Fprintf(stderr, "assertion failed: %d audio outputs, AudioContext %q, expected audio output=%s\n",
+				*rep.Audio.Outputs, rep.Audio.Context, *expectAudio)
+			code = 2
+		}
+	}
 	if r := rep.renderer(); *failSW && (strings.Contains(r, "SwiftShader") || strings.Contains(r, "llvmpipe")) {
 		fmt.Fprintf(stderr, "assertion failed: software renderer %q\n", r)
 		code = 2
@@ -151,6 +203,10 @@ func printLines(w io.Writer, r *report) {
 	if r.DeviceMemory != nil {
 		mem = fmt.Sprint(*r.DeviceMemory)
 	}
+	outputs := "null"
+	if r.Audio.Outputs != nil {
+		outputs = fmt.Sprint(*r.Audio.Outputs)
+	}
 	fmt.Fprintf(w, "webdriver: %s\n", r.webdriverStr())
 	fmt.Fprintf(w, "userAgent: %s\n", r.UserAgent)
 	fmt.Fprintf(w, "platform: %s\n", r.Platform)
@@ -164,6 +220,9 @@ func printLines(w io.Writer, r *report) {
 	fmt.Fprintf(w, "webgl.unmaskedRenderer: %s\n", str(r.WebGL.UnmaskedRenderer))
 	fmt.Fprintf(w, "plugins: %d\n", r.Plugins)
 	fmt.Fprintf(w, "timezone: %s\n", r.Timezone)
+	fmt.Fprintf(w, "screen.available: %dx%d\n", r.Screen.AvailWidth, r.Screen.AvailHeight)
+	fmt.Fprintf(w, "audio.outputs: %s\n", outputs)
+	fmt.Fprintf(w, "audio.context: %s\n", r.Audio.Context)
 }
 
 // probe returns the raw JSON object produced by probeJS.
@@ -201,6 +260,7 @@ func probe(ctx context.Context, base, pageURL string, wait time.Duration, stderr
 
 	res, err := c.call("Runtime.evaluate", map[string]any{
 		"expression": probeJS, "returnByValue": true, "awaitPromise": true,
+		"userGesture": true, // the autoplay policy keeps an AudioContext suspended without one
 	})
 	if err != nil {
 		return nil, err

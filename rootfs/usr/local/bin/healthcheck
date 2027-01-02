@@ -1,4 +1,12 @@
 #!/bin/bash
-# Healthy = the X socket exists and Xvfb is alive.
+# Healthy = the X socket exists and Xvfb is alive; with DESKTOP=1 also every
+# piece of the desktop session.
 num="${DISPLAY:-:1}"; num="${num#:}"
-[ -S "/tmp/.X11-unix/X${num}" ] && pgrep -x Xvfb > /dev/null
+[ -S "/tmp/.X11-unix/X${num}" ] && pgrep -x Xvfb > /dev/null || exit 1
+if [ "${DESKTOP:-0}" = "1" ]; then
+  for name in dbus-daemon pipewire wireplumber pipewire-pulse blackbox; do
+    # Running states only: a piece that died stays listed as a zombie until
+    # the container's command reaps it.
+    pgrep -x -r R,S,D "${name}" > /dev/null || { echo "${name} is not running" >&2; exit 1; }
+  done
+fi
