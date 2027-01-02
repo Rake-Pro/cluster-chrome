@@ -102,14 +102,15 @@ start, CPU time and wakeups over 30 s.
 | --- | --- | --- | --- |
 | `Xvfb` | 67 MB | - | 0.1 ms / 1 |
 | `blackbox` | 9 MB | - | 0.2 ms / 2 |
-| `cage` | - | 17 MB | 0 / 0 |
+| `cage` | - | 18 MB | 0 / 0 |
+| `seat-devices` | - | 2 MB | 0 / 0 |
 | `dbus-daemon` | 4 MB | 4 MB | 0 / 0 |
 | `pipewire` | 8 MB | 8 MB | 0 / 0 |
 | `wireplumber` | 11 MB | 11 MB | 0 / 0 |
 | `pipewire-pulse` | 8 MB | 8 MB | 0 / 0 |
-| Whole container (cgroup) | 28 MB | 17 MB | |
+| Whole container (cgroup) | 29 MB | 18 MB | |
 
-- Nothing repaints on a timer: the compositor draws only when a window changed. CI fails if `cage` wakes up more than once a second while idle.
+- Nothing repaints on a timer: the compositor draws only when a window changed. CI fails if `cage` wakes up more than once a second, or `seat-devices` at all, while idle.
 - On a GPU `cage` also loads the OpenGL driver, so expect more memory there than in this table.
 
 ## Chrome on demand
@@ -132,7 +133,9 @@ file `want` exists in `$CONTROL_DIR`.
 
 | Time from `want` to DevTools answering (CI) | no session | `DESKTOP=1` | `DESKTOP=wayland` |
 | --- | --- | --- | --- |
-| | 0.7 to 1.0 s | 1.0 to 1.9 s | 1.0 to 1.5 s |
+| | 0.8 to 2.2 s | 1.5 to 2.6 s | 1.4 to 2.9 s |
+
+Measured while the other session checks run on the same 4-core machine; alone it is under 2 s in every mode.
 
 How to use it in a pod (security context and the other volumes as in `deploy/k8s/chrome-smoke-pod.yaml`):
 
