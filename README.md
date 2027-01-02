@@ -9,7 +9,7 @@ third-party base image; a minimal desktop session is there when asked for
 | --- | --- | --- |
 | Chrome image | `ghcr.io/rake-pro/cluster-chrome:<semver>` | `debian:trixie-slim` (digest-pinned) + Xvfb + Google Chrome stable (Google's apt repo, key pinned by sha256 and fingerprint) + Mesa Vulkan/VA-API. Runs as uid 1000. `tini` is PID 1. |
 | DRI device plugin | `ghcr.io/rake-pro/cluster-chrome-dri-plugin:<semver>` | Advertises `/dev/dri/renderD*` as the extended resource `rake-pro.github.io/dri` so an unprivileged pod gets the GPU render node. Go, `FROM scratch`. |
-| chrome-probe | in the image at `/usr/local/bin/chrome-probe` | Connects to Chrome's DevTools and reports `navigator.webdriver`, user agent, WebGL vendor/renderer, screen and available area, audio outputs and friends. CI gate and node check. |
+| chrome-probe | in the image at `/usr/local/bin/chrome-probe` | Connects to Chrome's DevTools and reports `navigator.webdriver`, user agent, WebGL vendor/renderer, pointer and hover support, screen and available area, audio outputs and friends. CI gate and node check. |
 
 ## Why
 
@@ -52,6 +52,7 @@ Opt-in; without `DESKTOP` nothing below is started.
 | Panel (available height below the screen's) | yes | no |
 | Chrome's window | placed by the window manager | fills the output |
 | X11 clients (`$DISPLAY`) | yes | no |
+| Pointer and keyboard devices, idle | Xvfb's core devices | `seat-devices` |
 
 `DESKTOP=1`:
 
@@ -67,7 +68,8 @@ Opt-in; without `DESKTOP` nothing below is started.
 
 | Start order | Process | What it gives | Log |
 | --- | --- | --- | --- |
-| 5 | `cage` | Wayland compositor with one output of `$SCREEN`'s size, scale 1; no seat, KMS or input devices | `/tmp/cage.log` |
+| 5 | `cage` | Wayland compositor with one output of `$SCREEN`'s size, scale 1; no KMS or hardware input devices | `/tmp/cage.log` |
+| 6 | `seat-devices` | an idle virtual pointer and keyboard (US layout) on the compositor's seat | `/tmp/seat-devices.log` |
 
 - Turn it on in a pod:
 
@@ -82,6 +84,8 @@ livenessProbe:
 
 - `DESKTOP=wayland` on the GPU needs what Chrome needs anyway: a render node from the DRI device plugin (`rake-pro.github.io/dri: 1`) and the host's `render` gid in `supplementalGroups`. No card node, no extra variables. With several render nodes the first is used; `WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129` picks another for the compositor.
 - A render node that is there but not used is logged, not fatal: `session: WARNING: the compositor cannot render on ...` (details in `/tmp/cage-gpu.log`) and, if Chrome was started with a fixed `--remote-debugging-port`, `chrome-gpu: WARNING: Chrome does not render through OpenGL on the GPU ...`. Check by hand with `chrome-probe -browser-gpu -expect-renderer=gl-hardware`.
+- Pages see a mouse in every mode: `(pointer: fine)`, `(any-pointer: fine)` and `(hover: hover)` match. Without a pointer device sites serve their touch or TV layout.
+- `seat-devices` makes the session a complete desktop, it does not simulate a user: its devices never move, click, scroll or type, and it takes no arguments and no commands. It needs `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, both in Debian's `cage`. Once the devices exist it replaces itself with `cat` (under the same process name), which holds the connection until the compositor ends and never wakes up.
 - Same pod requirements as without it: uid 1000, read-only root filesystem, no capabilities, the `deploy/node` profiles unchanged.
 - Unix sockets only, in `/tmp/desktop-runtime` (`$XDG_RUNTIME_DIR`); no TCP listener, no remote access.
 - Your command inherits the session's variables (`$WAYLAND_DISPLAY` too); a shell opened with `kubectl exec` does not, set them there by hand.
@@ -164,6 +168,7 @@ chrome-probe -devtools http://127.0.0.1:9222 -wait 30s -expect-webdriver=false -
 ```
 
 - Desktop session: `-expect-panel=true` asserts an available height below the screen height, `-expect-audio-output=true` at least one audio output and a running `AudioContext`; `false` asserts the opposite (no panel, no device).
+- `-expect-pointer=fine|coarse|none` asserts the primary pointing device (`input.pointer`); `fine` also asserts `input.anyPointer: fine` and `input.hover: hover`.
 - `-expect-renderer=gl-hardware|vulkan|software|none` asserts the class of the WebGL renderer (`webgl.class`): a GPU through OpenGL (ES), a GPU through Vulkan, a software renderer, no WebGL.
 - `-browser-gpu` prints only the class and name of the GPU renderer, from the browser's own information; it touches no page.
 - Audio devices are only visible to a secure page (https or localhost), not to `about:blank`: add `-url https://example.com/` or `-url http://127.0.0.1:9222/json/version`.

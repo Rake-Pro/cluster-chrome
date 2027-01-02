@@ -13,12 +13,14 @@ import (
 )
 
 const cannedDesktop = `{"webdriver":false,"screen":{"width":1920,"height":1080,"colorDepth":24,"availWidth":1920,"availHeight":1056},
+"input":{"pointer":"fine","anyPointer":"fine","hover":"hover"},
 "audio":{"outputs":1,"context":"running"}}`
 
 const cannedInsecure = `{"webdriver":false,"audio":{"outputs":null,"context":"running"}}`
 
 const canned = `{"webdriver":false,"userAgent":"UA","platform":"Linux x86_64","languages":["en-US"],
 "hardwareConcurrency":8,"deviceMemory":8,"screen":{"width":1920,"height":1080,"colorDepth":24,"availWidth":1920,"availHeight":1080},
+"input":{"pointer":"none","anyPointer":"none","hover":"none"},
 "audio":{"outputs":0,"context":"suspended"},
 "webgl":{"vendor":"Google Inc.","renderer":"ANGLE (x)","unmaskedVendor":"Google Inc. (Intel)","unmaskedRenderer":"ANGLE (Intel, Mesa)"},
 "plugins":5,"timezone":"UTC"}`
@@ -130,6 +132,13 @@ func TestDesktopAssertions(t *testing.T) {
 		{"device but context not running", strings.Replace(cannedDesktop, "running", "suspended", 1),
 			[]string{"-expect-audio-output=true"}, 2},
 		{"insecure page", cannedInsecure, []string{"-expect-audio-output=false"}, 2},
+		{"mouse ok", cannedDesktop, []string{"-expect-pointer=fine"}, 0},
+		{"mouse, none expected", cannedDesktop, []string{"-expect-pointer=none"}, 2},
+		{"no pointer ok", canned, []string{"-expect-pointer=none"}, 0},
+		{"no pointer, mouse expected", canned, []string{"-expect-pointer=fine"}, 2},
+		{"fine pointer that cannot hover", strings.Replace(cannedDesktop, `"hover":"hover"`, `"hover":"none"`, 1),
+			[]string{"-expect-pointer=fine"}, 2},
+		{"bad pointer value", canned, []string{"-expect-pointer=true"}, 1},
 		{"bad value", canned, []string{"-expect-panel=maybe"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,7 +157,8 @@ func TestPrintLinesDesktop(t *testing.T) {
 	if code := run([]string{"-devtools", srv.URL, "-json=false"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr: %s", code, errb.String())
 	}
-	for _, want := range []string{"screen: 1920x1080 depth 24\n", "screen.available: 1920x1056\n", "audio.outputs: 1\n", "audio.context: running\n"} {
+	for _, want := range []string{"screen: 1920x1080 depth 24\n", "screen.available: 1920x1056\n", "audio.outputs: 1\n", "audio.context: running\n",
+		"input.pointer: fine\n", "input.anyPointer: fine\n", "input.hover: hover\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, out.String())
 		}

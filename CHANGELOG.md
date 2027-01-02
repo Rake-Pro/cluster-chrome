@@ -5,6 +5,22 @@ section for a version is written when the promotion PR is opened.
 
 ## Unreleased
 
+## v1.3.0 - 2027-01-02
+
+### Added
+- `DESKTOP=wayland`: the seat has an idle virtual pointer and keyboard
+  (`seat-devices`), so pages report `(pointer: fine)` and `(hover: hover)` as
+  they do under Xvfb. The devices never send an input event. `healthcheck` and
+  `chrome-on-demand` cover the new process.
+- `chrome-probe`: `input.pointer`, `input.anyPointer`, `input.hover` and
+  `-expect-pointer`; CI asserts `fine` in every mode.
+- `fonts-noto-core`, the font family ordinary Linux desktops ship. The image
+  grows by about 43 MB (19 MB compressed).
+
+### Changed
+- CI: the session, `chrome-on-demand` and footprint checks run at the same
+  time, and each image has its own build cache.
+
 ## v1.2.0 - 2027-01-02
 
 ### Added

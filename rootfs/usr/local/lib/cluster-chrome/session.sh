@@ -7,7 +7,8 @@
 #   DESKTOP   unset     Xvfb only
 #             1         Xvfb, session bus, sound server, window manager + panel
 #             wayland   session bus, sound server, Wayland compositor on the
-#                       GPU's render node; no Xvfb
+#                       GPU's render node, idle pointer and keyboard
+#                       devices; no Xvfb
 # Unix sockets only. Each piece logs to /tmp/<name>.log.
 
 : "${SCREEN:=1920x1080x24}" "${XVFB_ARGS:=}"
@@ -17,7 +18,7 @@ session_pids=()
 session_processes() {
   case "${DESKTOP:-0}" in
     1) echo Xvfb dbus-daemon pipewire wireplumber pipewire-pulse blackbox ;;
-    wayland) echo dbus-daemon pipewire wireplumber pipewire-pulse cage ;;
+    wayland) echo dbus-daemon pipewire wireplumber pipewire-pulse cage seat-devices ;;
     *) echo Xvfb ;;
   esac
 }
@@ -99,7 +100,7 @@ output_ready() {
   wlr-randr --output HEADLESS-1 --custom-mode "${size}" --scale 1 && wlr-randr | grep -q "${size} px (current"
 }
 start_compositor() { # wlroots renderer
-  # Headless: no seat, logind, KMS or input devices. Cage ends with its client
+  # Headless: no logind, KMS or hardware input devices. Cage ends with its client
   # and has none of its own here; Chrome connects to the socket like any other.
   export WLR_BACKENDS=headless WLR_RENDERER="$1"
   start cage -- sleep infinity
@@ -122,6 +123,14 @@ start_wayland() {
   wait_for output_ready
 }
 
+# A headless compositor's seat is empty and pages then see a device without a
+# mouse. seat-devices plugs in a pointer and a keyboard, like Xvfb's core
+# devices: they only exist, no input event ever comes from them.
+start_seat_devices() {
+  start seat-devices
+  wait_for grep '^ready:' /tmp/seat-devices.log
+}
+
 session_start() {
   remove_stale
   case "${DESKTOP:-0}" in
@@ -130,7 +139,7 @@ session_start() {
       start blackbox -rc /etc/cluster-chrome/blackboxrc
       wait_for panel_ready
       ;;
-    wayland) start_bus_and_sound && start_wayland ;;
+    wayland) start_bus_and_sound && start_wayland && start_seat_devices ;;
     *) start_xvfb ;;
   esac
 }

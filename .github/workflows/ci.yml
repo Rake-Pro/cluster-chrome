@@ -39,10 +39,10 @@ jobs:
     env:
       # Audio devices are only visible to a secure page; DevTools' own localhost
       # endpoint is one that needs no network.
-      BARE_ARGS: -json=false -expect-renderer=none -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=false
-      DESKTOP_ARGS: -json=false -expect-renderer=none -url=http://127.0.0.1:9222/json/version -expect-panel=true -expect-audio-output=true
+      BARE_ARGS: -json=false -expect-renderer=none -expect-pointer=fine -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=false
+      DESKTOP_ARGS: -json=false -expect-renderer=none -expect-pointer=fine -url=http://127.0.0.1:9222/json/version -expect-panel=true -expect-audio-output=true
       # No GPU on the runner: OpenGL works through the Wayland session, in software.
-      WAYLAND_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=true -expect-renderer=software
+      WAYLAND_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=true -expect-renderer=software -expect-pointer=fine
       POD_ARGS: >-
         --shm-size=512m --read-only --cap-drop=ALL --security-opt no-new-privileges
         --security-opt seccomp=seccomp-pod.json --security-opt apparmor=cluster-chrome
@@ -53,6 +53,14 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # One cache per image: with a shared scope the second build replaces the
+      # first one's index and nothing is ever reused. The day is part of the
+      # chrome scope because Chrome and the apt upgrade are unpinned: the first
+      # run of a day tests what a release would install. GitHub keeps caches
+      # apart by ref: a PR reads the base branch's and writes only its own.
+      - name: Cache scope of the day
+        run: echo "TODAY=$(date -u +%F)" >> "$GITHUB_ENV"
+
       - name: Build chrome image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -61,8 +69,8 @@ jobs:
           push: false
           load: true
           tags: cluster-chrome:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=chrome-${{ env.TODAY }}
+          cache-to: type=gha,mode=max,scope=chrome-${{ env.TODAY }}
 
       - name: Build DRI device plugin image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -73,8 +81,8 @@ jobs:
           push: false
           load: true
           tags: cluster-chrome-dri-plugin:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=dri-plugin
+          cache-to: type=gha,mode=max,scope=dri-plugin
 
       # Smoke test: real Chrome on the virtual display with its sandbox ON.
       # ubuntu-24.04+ runners restrict unprivileged user namespaces via
@@ -108,6 +116,7 @@ jobs:
           sudo apparmor_parser -r deploy/node/apparmor/cluster-chrome
           jq 'del(.syscalls[].includes, .syscalls[].excludes)' deploy/node/seccomp/cluster-chrome.json > seccomp-pod.json
           docker image inspect -f 'image size: {{.Size}}' cluster-chrome:ci
+          docker run --rm --user 0 --entrypoint du cluster-chrome:ci -xsm / /usr/share/fonts/truetype/noto
 
       - name: Smoke test (pod security context)
         run: |
@@ -135,14 +144,8 @@ jobs:
           set -euo pipefail
           docker run --rm --shm-size=512m -e CHROME_NO_SANDBOX=1 -e DESKTOP=wayland -e PROBE_ARGS="${WAYLAND_ARGS}" cluster-chrome:ci
 
-      - name: Session processes, always-on (off by default, healthy, restartable)
-        run: .github/scripts/sessions.sh always-on
-
-      - name: Session processes, chrome-on-demand (start/stop cycles)
-        run: .github/scripts/sessions.sh on-demand
-
-      - name: Idle footprint
-        run: .github/scripts/sessions.sh footprint
+      - name: Session processes, chrome-on-demand cycles, idle footprint (concurrently)
+        run: .github/scripts/sessions.sh
 
       - name: Trivy (both images, CRITICAL gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

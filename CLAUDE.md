@@ -19,7 +19,9 @@ Public repo: no internal hostnames, addresses, cluster or private repo names any
   default mode. The image gives a display and a GPU path; the workload brings the app.
   The one exception is the opt-in desktop session: `DESKTOP=1` (a session bus, a sound
   server with a null output, one small window manager with a panel) or `DESKTOP=wayland`
-  (the same bus and sound server with one headless Wayland compositor instead of Xvfb).
+  (the same bus and sound server with one headless Wayland compositor instead of Xvfb,
+  plus `seat-devices`: an idle virtual pointer and keyboard, like Xvfb's core devices).
+  `seat-devices` must never send an input event or offer a way to send one.
   It stays off unless asked for, and default mode must keep running only tini, Xvfb and
   the command (CI asserts it).
 - Semver tags only (`vX.Y.Z` minted by release.yml). No `latest`, no sha tags.
@@ -33,6 +35,7 @@ Public repo: no internal hostnames, addresses, cluster or private repo names any
 | `Dockerfile`, `rootfs/` | Chrome image and its scripts (`entrypoint`, `chrome-gpu`, `chrome-smoke`, `healthcheck`) |
 | `Dockerfile.plugin`, `cmd/dri-device-plugin` | DRI render-node device plugin (FROM scratch) |
 | `cmd/chrome-probe` | DevTools fingerprint probe, built into the image |
+| `cmd/seat-devices` | idle pointer and keyboard for the Wayland session, built into the image |
 | `deploy/node` | seccomp + AppArmor profiles, installer, rationale |
 | `deploy/k8s` | device plugin DaemonSet, smoke-test pod (security-context template) |
 | `.github/workflows` | ci (dev), sync-main (promotion PR), release (main), trivy-rescan (weekly) |
