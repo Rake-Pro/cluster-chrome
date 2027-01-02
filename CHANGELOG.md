@@ -5,6 +5,8 @@ section for a version is written when the promotion PR is opened.
 
 ## Unreleased
 
+## v1.2.0 - 2027-01-02
+
 ### Added
 - `DESKTOP=wayland`: second opt-in session, a headless Wayland compositor
   (`cage`) that renders on the DRM render node, with the same session bus and
