@@ -155,6 +155,8 @@ jobs:
             healthy desktop
           done
           docker rm -fv desktop > /dev/null
+          echo "--- AppArmor denials (informational)"
+          sudo dmesg | grep 'apparmor="DENIED"' | grep 'profile="cluster-chrome"' | grep -oE 'operation=.*' | sort | uniq -c | head -20 || true
 
       - name: Trivy (both images, CRITICAL gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
