@@ -125,7 +125,15 @@ jobs:
       - name: Session processes (off by default, healthy, restartable)
         run: |
           set -euo pipefail
-          healthy() { for _ in $(seq 1 30); do docker exec "$1" healthcheck 2>/dev/null && return 0; sleep 1; done; docker logs "$1"; return 1; }
+          # The entrypoint is done once it has become the command (sleep infinity).
+          healthy() {
+            for _ in $(seq 1 30); do
+              if docker exec "$1" pgrep -a -x sleep | grep -q infinity && docker exec "$1" healthcheck; then return 0; fi
+              sleep 1
+            done
+            docker logs "$1"
+            return 1
+          }
           docker run -d --name bare ${POD_ARGS} ${POD_TMPFS} cluster-chrome:ci sleep infinity
           healthy bare
           docker exec bare ps -eo comm= | grep -vx ps | sort | tee /dev/stderr | diff - <(printf '%s\n' Xvfb sleep tini)
@@ -150,7 +158,9 @@ jobs:
           for name in dbus-daemon pipewire wireplumber pipewire-pulse blackbox; do
             docker exec desktop pkill -KILL -x "${name}"
             sleep 1
-            if docker exec desktop healthcheck; then echo "healthcheck missed the loss of ${name}"; exit 1; fi
+            if out=$(docker exec desktop healthcheck 2>&1); then echo "healthcheck missed the loss of ${name}"; exit 1; fi
+            echo "${out}"
+            [ "${out}" = "${name} is not running" ]
             docker restart -t 2 desktop > /dev/null
             healthy desktop
           done
