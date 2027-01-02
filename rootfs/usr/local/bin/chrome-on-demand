@@ -1,0 +1,83 @@
+#!/bin/bash
+# Container command: runs the display, the desktop session (DESKTOP) and Chrome
+# only while the file `want` exists in the control directory. Idle, this script
+# and tini are the only processes. Arguments are passed on to Chrome.
+#   CONTROL_DIR    directory to watch (default /control); may be read-only
+#   DEVTOOLS_PORT  DevTools port on 127.0.0.1 (default 9222)
+# If Chrome exits while the file is still there, everything is stopped and
+# started again after a pause.
+set -uo pipefail
+: "${CONTROL_DIR:=/control}" "${DEVTOOLS_PORT:=9222}"
+want="${CONTROL_DIR}/want"
+state=/tmp/chrome-on-demand.state
+profile=/home/chrome/chrome-on-demand
+# shellcheck source=rootfs/usr/local/lib/cluster-chrome/session.sh
+. /usr/local/lib/cluster-chrome/session.sh
+
+say() { echo "chrome-on-demand: $*" >&2; }
+# A pipe nobody writes to: reading it with a timeout waits without a process.
+exec {never}<> <(:)
+pause() { read -r -t "$1" -u "${never}" _ || true; }
+
+# Whatever lost its parent (Chrome's crash handler, services the session bus
+# activated) now belongs to tini, like this script. Processes from kubectl exec
+# have no parent in the container and are left alone.
+orphans() { pgrep -P "${PPID}" | grep -vx "$$"; }
+chrome_pid=
+stop_all() {
+  echo idle > "${state}"
+  if [ -n "${chrome_pid}" ]; then stop_child "${chrome_pid}"; chrome_pid=; fi
+  session_stop
+  local pids
+  for signal in TERM TERM TERM TERM TERM KILL; do
+    mapfile -t pids < <(orphans)
+    [ "${#pids[@]}" -eq 0 ] && break
+    kill "-${signal}" "${pids[@]}" 2>/dev/null
+    pause 0.3
+  done
+}
+devtools() { curl -fsS -m 2 "http://127.0.0.1:${DEVTOOLS_PORT}/json/version" > /dev/null 2>&1; }
+start_all() {
+  session_start || return 1
+  # A profile lock from a killed Chrome, or from another pod's hostname on a
+  # persistent home, would make Chrome refuse the profile.
+  rm -f "${profile}"/Singleton*
+  chrome-gpu --remote-debugging-address=127.0.0.1 --remote-debugging-port="${DEVTOOLS_PORT}" \
+    --remote-allow-origins="http://127.0.0.1:${DEVTOOLS_PORT}" \
+    --user-data-dir="${profile}" --no-first-run --no-default-browser-check "${extra[@]}" about:blank &
+  chrome_pid=$!
+  until devtools; do
+    kill -0 "${chrome_pid}" 2>/dev/null && [ -e "${want}" ] || return 1
+    pause 0.1
+  done
+}
+
+extra=("$@")
+trap 'exit 143' TERM INT
+trap stop_all EXIT
+echo idle > "${state}"
+say "waiting for ${want}"
+since=
+while :; do
+  if [ ! -e "${want}" ]; then since=; pause 0.5; continue; fi
+  # healthcheck allows a start-up period counted from here; a retry after a
+  # failed start does not extend it.
+  since="${since:-${EPOCHSECONDS}}"
+  echo "starting ${since}" > "${state}"
+  begin="${EPOCHREALTIME/./}"
+  if start_all; then
+    echo running > "${state}"
+    since=
+    say "DevTools answers on 127.0.0.1:${DEVTOOLS_PORT} after $(( (${EPOCHREALTIME/./} - begin) / 1000 )) ms"
+    while [ -e "${want}" ] && kill -0 "${chrome_pid}" 2>/dev/null; do pause 0.5; done
+  fi
+  if [ -e "${want}" ]; then
+    say "Chrome or its session did not start or ended by itself, trying again"
+    stop_all
+    [ -n "${since}" ] && echo "starting ${since}" > "${state}"
+    pause 5
+  else
+    stop_all
+    say "stopped"
+  fi
+done

@@ -17,9 +17,11 @@ Public repo: no internal hostnames, addresses, cluster or private repo names any
   (`go mod vendor` committed); CI fails on drift.
 - No VNC, noVNC, s6 or remote access, and no window manager or desktop stack in the
   default mode. The image gives a display and a GPU path; the workload brings the app.
-  The one exception is the opt-in `DESKTOP=1` session (a session bus, a sound server with
-  a null output, one small window manager with a panel): it stays off unless asked for,
-  and default mode must keep running only tini, Xvfb and the command (CI asserts it).
+  The one exception is the opt-in desktop session: `DESKTOP=1` (a session bus, a sound
+  server with a null output, one small window manager with a panel) or `DESKTOP=wayland`
+  (the same bus and sound server with one headless Wayland compositor instead of Xvfb).
+  It stays off unless asked for, and default mode must keep running only tini, Xvfb and
+  the command (CI asserts it).
 - Semver tags only (`vX.Y.Z` minted by release.yml). No `latest`, no sha tags.
 - Trivy CRITICAL gate on CI and release; `.trivyignore.yaml` entries must be file-scoped
   and expire.
