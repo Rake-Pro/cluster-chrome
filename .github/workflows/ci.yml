@@ -36,6 +36,10 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    env:
+      # Audio devices are only visible to a secure page; DevTools' own localhost
+      # endpoint is one that needs no network.
+      BARE_ARGS: -json=false -url=http://127.0.0.1:9222/json/version -expect-panel=false -expect-audio-output=false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,13 +80,29 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           docker run --rm --shm-size=512m \
             --security-opt seccomp=deploy/node/seccomp/cluster-chrome.json \
-            -e PROBE_ARGS="-json=false" \
+            -e PROBE_ARGS="${BARE_ARGS}" \
             cluster-chrome:ci
 
       - name: Smoke test (no-sandbox fallback path)
         run: |
           set -euo pipefail
-          docker run --rm --shm-size=512m -e CHROME_NO_SANDBOX=1 -e PROBE_ARGS="-json=false" cluster-chrome:ci
+          docker run --rm --shm-size=512m -e CHROME_NO_SANDBOX=1 -e PROBE_ARGS="${BARE_ARGS}" cluster-chrome:ci
+
+      # The pod spec's security context (deploy/k8s/chrome-smoke-pod.yaml) as
+      # docker flags, including the AppArmor profile, with the host's user
+      # namespace restriction back on.
+      - name: Smoke test (pod security context)
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo apparmor_parser -r deploy/node/apparmor/cluster-chrome
+          docker image inspect -f 'image size: {{.Size}}' cluster-chrome:ci
+          docker run --rm --shm-size=512m --read-only --cap-drop=ALL \
+            --tmpfs /tmp:exec,mode=1777 --tmpfs /home/chrome:exec,mode=0777 \
+            --security-opt no-new-privileges \
+            --security-opt seccomp=deploy/node/seccomp/cluster-chrome.json \
+            --security-opt apparmor=cluster-chrome \
+            -e PROBE_ARGS="${BARE_ARGS}" cluster-chrome:ci
 
       - name: Trivy (both images, CRITICAL gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
